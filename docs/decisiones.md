@@ -62,6 +62,8 @@ Ninguna de las dos toca el inventario ni el pago. Eso lo coordina el proceso del
 
 *Lorenzo Kwiatkowski, 2026-12-13*
 
+`Cambio:` 2026-12-13, Lorenzo Kwiatkowski. `Reservations` guarda solo las reservas activas, en un mapa por `user_id`: así la regla de una por usuario se cumple sola. Cuando una se confirma, se cancela o vence, sale de la colección y se le devuelve al proceso. La primera versión decía que `Reservations` también encontraba las vencidas; ya no: cada reserva tiene su propio timer (`Process.send_after`) que avisa al proceso cuando vence. Es más simple y avisa al milisegundo, lo que achica la ventana del rechazo de abajo.
+
 ### El tiempo es un entero en milisegundos
 
 Las funciones reciben `now` en milisegundos del reloj monotónico. Los tests usan números fijos y encaja con `Process.send_after`. Ese reloj no sobrevive a un reinicio, pero las reservas tampoco tienen que hacerlo (4.3).
@@ -121,4 +123,4 @@ Lo definimos entre todos antes de arrancar el front y el simulador, que usan el 
 
 Fecha, quién, qué decisión y qué cambió.
 
-Sin cambios por ahora.
+- 2026-12-13, Lorenzo Kwiatkowski, "Reservas: una reserva y la colección, por separado": `Reservations` guarda solo las activas por `user_id`, y el vencimiento lo avisa un timer por reserva en lugar de que la colección busque las vencidas.
