@@ -1,0 +1,126 @@
+# Decisiones de diseño
+
+Lo que fuimos decidiendo y lo que falta decidir. Cada decisión lleva quién la tomó y cuándo (para las anteriores a este archivo, el autor y la fecha del commit o PR).
+
+Si una decisión cambia, no la reescribimos: le agregamos abajo una línea `Cambio:` con fecha, quién y por qué, y la anotamos en el historial del final.
+
+## Tomadas
+
+### Núcleo puro, procesos aparte
+
+La lógica está en módulos puros (`Inventory`, `Event`, `WaitingRoom`): reciben un estado y devuelven el nuevo. Los procesos OTP van en una capa aparte que guarda ese estado. Así la lógica se testea sin levantar procesos.
+
+*Lorenzo Kwiatkowski, 2026-12-11 (`88fa516`)*
+
+### Errores del usuario vs. bugs
+
+Los errores que puede provocar un usuario (pedir más entradas de las que hay, reservar con la venta cerrada) devuelven `{:error, motivo}`. Lo que solo puede pasar por un bug nuestro no se valida: el proceso se cae y lo reinicia el supervisor. Por ejemplo, `Inventory.release/2` y `sell/2` fallan si se pasa más de lo reservado.
+
+*Lorenzo Kwiatkowski, 2026-12-11 (`3caa2e4`, `88fa516`)*
+
+### Las entradas disponibles se calculan
+
+`Inventory` guarda capacidad, reservadas y vendidas, y calcula las disponibles. Así la regla capacidad = disponibles + reservadas + vendidas (3.3) no se puede romper. Si se piden más entradas de las disponibles, se rechaza todo el pedido.
+
+*Lorenzo Kwiatkowski, 2026-12-11 (`88fa516`)*
+
+### Ciclo de vida del evento
+
+`:draft -> :on_sale -> :ended`, y se puede cancelar desde `:draft` u `:on_sale`. Las categorías solo se editan en `:draft`, porque la consigna no deja cambiar precio ni capacidad con la venta abierta (3.2). Liberar entradas funciona en cualquier estado, para poder soltar las reservas al cancelar o terminar.
+
+*Lorenzo Kwiatkowski, 2026-12-12 (PR #2)*
+
+### Precio entero, se permite 0
+
+El precio es un entero mayor o igual a 0. La consigna no habla de entradas gratis, pero no vimos motivo para prohibirlas.
+
+*Lorenzo Kwiatkowski, 2026-12-12 (PR #2)*
+
+### Las entradas gratis no pasan por el pago
+
+Una reserva de precio 0 se confirma directo, sin el pago simulado. No tiene sentido simular un cobro de $0 ni que se rechace.
+
+*Lorenzo Kwiatkowski, 2026-12-13*
+
+### Sala de espera con cola y conjunto
+
+`WaitingRoom` usa una `:queue` para el orden y un `MapSet` para saber rápido si alguien ya está en la cola (nadie puede ocupar dos lugares, 3.5). Deja pasar de a lotes: hasta `batch_size` y nunca más que los lugares libres.
+
+*Lorenzo Gebruers, 2026-12-12 (PR #1)*
+
+### El núcleo no sabe de usuarios
+
+`WaitingRoom` y `Reservation` solo reciben un `user_id`. Roles, permisos y login se resuelven antes de llamarlos, en la conexión o en el proceso del evento. Así no dependen de que esté hecha la parte de usuarios. Qué tiene que cumplir el `user_id` está [más abajo](#el-user_id).
+
+*Lorenzo Kwiatkowski, 2026-12-13*
+
+### Reservas: una reserva y la colección, por separado
+
+`Reservation` es una sola reserva: usuario, evento, categoría, cantidad, vencimiento y estado (`:active`, `:confirmed`, `:cancelled`, `:expired`). `Reservations` guarda las de un evento y controla que cada usuario tenga como mucho una activa (3.3).
+
+Ninguna de las dos toca el inventario ni el pago. Eso lo coordina el proceso del evento: reserva en `Event`, crea la reserva y la confirma si el pago sale bien. Si el pago se rechaza, la reserva sigue activa hasta que venza o se cancele (3.4).
+
+*Lorenzo Kwiatkowski, 2026-12-13*
+
+`Cambio:` 2026-12-13, Lorenzo Kwiatkowski. `Reservations` guarda solo las reservas activas, en un mapa por `user_id`: así la regla de una por usuario se cumple sola. Cuando una se confirma, se cancela o vence, sale de la colección y se le devuelve al proceso. La primera versión decía que `Reservations` también encontraba las vencidas; ya no: cada reserva tiene su propio timer (`Process.send_after`) que avisa al proceso cuando vence. Es más simple y avisa al milisegundo, lo que achica la ventana del rechazo de abajo.
+
+### El tiempo es un entero en milisegundos
+
+Las funciones reciben `now` en milisegundos del reloj monotónico. Los tests usan números fijos y encaja con `Process.send_after`. Ese reloj no sobrevive a un reinicio, pero las reservas tampoco tienen que hacerlo (4.3).
+
+*Lorenzo Kwiatkowski, 2026-12-13*
+
+### Vencimiento: se calcula y además se marca
+
+Una reserva está vencida si `now >= expires_at`, aunque todavía figure `:active`. Confirmar o cancelar lo chequea primero, por si llega antes que el timer. Cuando el timer dispara, el proceso la marca `:expired` y libera las entradas.
+
+*Lorenzo Kwiatkowski, 2026-12-13*
+
+### Reserva nueva con una vencida sin marcar: se rechaza
+
+Si un usuario tiene una reserva que ya pasó su `expires_at` pero el timer todavía no la marcó, una reserva nueva se rechaza con `:already_reserved`. Es un compromiso consciente: puede pasar, pero solo en el rato entre que vence y que el proceso procesa el mensaje del timer.
+
+Ese rato es de milisegundos mientras el proceso del evento esté liviano. Con mucha carga, la casilla de mensajes se llena y puede estirarse. Para achicarlo, el proceso del evento no hace trabajo lento (persistencia, pago simulado): eso va a otros procesos.
+
+*Lorenzo Kwiatkowski, 2026-12-13*
+
+## El `user_id`
+
+Lo usan `WaitingRoom` y `Reservation`. Quien haga la parte de usuarios tiene que entregar un id que:
+
+- Sea un string no vacío (como ya usan los tests y `organizer` en `Event`).
+- Sea único: dos personas nunca comparten id.
+- Sea siempre el mismo para la misma persona, al reconectarse y en todos los eventos. Sin esto no se puede cumplir que una reconexión no cambie la posición en la cola (3.5, 3.6).
+- Lo asigne el servidor, nunca el cliente.
+- Se guarde en la persistencia, porque las compras quedan asociadas a él (4.3).
+
+El núcleo solo lo compara con `==`. El rol (organizador o comprador) no va en el id: se consulta aparte para validar permisos.
+
+*Lorenzo Kwiatkowski, 2026-12-13*
+
+## Por decidir
+
+### Protocolo WebSocket
+
+Lo definimos entre todos antes de arrancar el front y el simulador, que usan el mismo protocolo. Hay que entregarlo documentado. Falta:
+
+- [ ] Formato de los mensajes (¿JSON con un campo `type`?).
+- [ ] Cómo se identifica el usuario al conectarse.
+- [ ] Mensajes del cliente: entrar a la sala, salir, reservar, confirmar, cancelar, y lo del organizador.
+- [ ] Mensajes del servidor: las notificaciones de 3.6 (disponibilidad, posición, habilitación, reserva vencida, compra confirmada, agotado, evento cancelado) y los datos del panel (3.7).
+- [ ] Reconexión: cómo recupera el usuario su lugar, su habilitación y su reserva.
+- [ ] Formato de los errores.
+- [ ] Si agrupamos las actualizaciones de disponibilidad y posición.
+
+### Otras
+
+- [ ] Qué usamos para la persistencia.
+- [ ] Qué pasa con las reservas y las salas de espera si se cae un proceso o se reinicia la app (4.3).
+- [ ] Quién lleva los usuarios habilitados. `WaitingRoom.admit/2` los saca de la cola, así que un habilitado podría volver a entrar. Algo más tiene que impedirlo y controlar que solo reserven los habilitados (3.5).
+- [ ] `WaitingRoom.position/2` y `leave/2` recorren toda la cola. Con 10.000 usuarios puede pesar: optimizarlo o anotarlo como limitación.
+
+## Historial de cambios
+
+Fecha, quién, qué decisión y qué cambió.
+
+- 2026-12-13, Lorenzo Kwiatkowski, "Reservas: una reserva y la colección, por separado": `Reservations` guarda solo las activas por `user_id`, y el vencimiento lo avisa un timer por reserva en lugar de que la colección busque las vencidas.
