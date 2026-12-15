@@ -98,6 +98,17 @@ El núcleo solo lo compara con `==`. El rol (organizador o comprador) no va en e
 
 *Lorenzo Kwiatkowski, 2026-12-13*
 
+## Decisiones implementadas en esta versión
+
+### Procesos OTP por evento
+
+La aplicación inicia un `Registry` único y un `DynamicSupervisor`. Cada evento
+se ejecuta en su propio `Ticketera.EventServer`, identificado por su id; así,
+las llamadas a un evento se serializan en un proceso y los eventos son
+independientes. El proceso es temporal: no se reinicia automáticamente porque
+todavía no hay persistencia desde la cual reconstruir su estado sin perder
+cambios. Al agregar persistencia, se debe revisar esta política de reinicio.
+
 ## Por decidir
 
 ### Protocolo WebSocket

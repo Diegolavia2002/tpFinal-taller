@@ -15,6 +15,24 @@ cd backend
 mix test
 ```
 
+Para probar la API de eventos desde IEx:
+
+```
+cd backend
+iex -S mix
+```
+
+```elixir
+attrs = %{name: "Recital", location: "Estadio", organizer: "ana"}
+Ticketera.Events.create("recital-1", attrs)
+Ticketera.Events.put_category("recital-1", "Campo", 15000, 100)
+Ticketera.Events.fetch("recital-1")
+```
+
+Los eventos se guardan en memoria en esta etapa. Si se cae su proceso o se
+reinicia la aplicación, su estado todavía no se recupera; la persistencia queda
+pendiente.
+
 ## Integrantes
 
 - Lorenzo Kwiatkowski (110239)
