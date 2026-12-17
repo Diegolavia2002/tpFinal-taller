@@ -8,8 +8,8 @@ defmodule Ticketera.Application do
   @impl true
   def start(_type, _args) do
     children = [
-      # Starts a worker by calling: Ticketera.Worker.start_link(arg)
-      # {Ticketera.Worker, arg}
+      {Registry, keys: :unique, name: Ticketera.EventRegistry},
+      {DynamicSupervisor, strategy: :one_for_one, name: Ticketera.EventSupervisor}
     ]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
